@@ -2,8 +2,10 @@
  * Publishes each binding in `artifacts/<target>/hnsw-plane.node` as a platform-specific
  * npm package (@harperfast/hnsw-<target>), mirroring @harperfast/rocksdb-js.
  *
+ * Authenticates with npm trusted publishing (GitHub Actions OIDC), so it must run in a job with
+ * `id-token: write` and each binding package must name publish.yml as its trusted publisher.
+ *
  * Required environment variables:
- * - NODE_AUTH_TOKEN: npm automation token
  * - TAG: dist-tag (`latest` or `next`)
  */
 import { execFileSync } from 'node:child_process';
@@ -11,10 +13,6 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFile
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-if (!process.env.NODE_AUTH_TOKEN) {
-	throw new Error('NODE_AUTH_TOKEN environment variable is not set');
-}
 
 const __dirname = fileURLToPath(dirname(import.meta.url));
 const packageJson = JSON.parse(readFileSync(resolve(__dirname, '..', 'package.json'), 'utf8'));
@@ -64,8 +62,7 @@ for (const [target, binding] of Object.entries(bindings)) {
 	copyFileSync(binding, join(tmpDir, bindingFilename));
 	writeFileSync(join(tmpDir, 'README.md'), `# ${packageName}\n\n${target} binding for [${packageJson.name}](https://npmjs.com/package/${packageJson.name}).\n`);
 	writeFileSync(join(tmpDir, 'package.json'), JSON.stringify(pkgInfo, null, 2) + '\n');
-	writeFileSync(join(tmpDir, '.npmrc'), `//registry.npmjs.org/:_authToken=${process.env.NODE_AUTH_TOKEN}\n`);
 	console.log(`Publishing ${packageName}@${packageJson.version} (${tag})`);
-	execFileSync('npm', ['publish', '--access', 'public', '--tag', tag], { cwd: tmpDir, stdio: 'inherit' });
+	execFileSync('npm', ['publish', '--access', 'public', '--provenance', '--tag', tag], { cwd: tmpDir, stdio: 'inherit' });
 }
 console.log('All bindings published');
