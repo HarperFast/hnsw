@@ -131,11 +131,13 @@ slicing with native top-k merge.
 ## Releasing
 
 Every merge to `main` publishes to npm through the [publish workflow](.github/workflows/publish.yml),
-using npm trusted publishing. If the `package.json` version is already on npm, the workflow bumps
-the patch number (and the platform bindings in `optionalDependencies`) and commits that to `main`.
-Otherwise it publishes the version as-is, so a PR chooses a minor, major or `-next.N` prerelease
-by setting `version` itself. Prereleases go to the `next` dist-tag. If a release run
-fails, use "Re-run failed jobs" on that run, which resumes the same version.
+using npm trusted publishing. If the `package.json` version is already on npm, the workflow
+increments its last number (the patch, or the `N` of `-next.N`) in the root and the platform
+bindings in `optionalDependencies`, and commits that to `main`, so a prerelease line continues
+until a PR sets a release version. Otherwise it publishes the version as-is, so a PR chooses a
+minor, major or `-next.N` prerelease by setting `version` itself. Prereleases go to the `next`
+dist-tag. If a release run fails, re-run it: the re-run resumes the same version. A new binding
+must be published once by hand and given a trusted publisher before a release can include it.
 
 ## License
 
