@@ -2,8 +2,9 @@
  * Publishes each binding in `artifacts/<target>/hnsw-plane.node` as a platform-specific
  * npm package (@harperfast/hnsw-<target>), mirroring @harperfast/rocksdb-js.
  *
+ * Authenticates through npm trusted publishing (GitHub Actions OIDC), so it takes no token.
+ *
  * Required environment variables:
- * - NODE_AUTH_TOKEN: npm automation token
  * - TAG: dist-tag (`latest` or `next`)
  */
 import { execFileSync } from 'node:child_process';
@@ -12,16 +13,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-if (!process.env.NODE_AUTH_TOKEN) {
-	throw new Error('NODE_AUTH_TOKEN environment variable is not set');
-}
-
 const __dirname = fileURLToPath(dirname(import.meta.url));
 const packageJson = JSON.parse(readFileSync(resolve(__dirname, '..', 'package.json'), 'utf8'));
 const tag = process.env.TAG || 'latest';
 const artifactsDir = resolve(__dirname, '..', 'artifacts');
 const bindingFilename = 'hnsw-plane.node';
 const bindings = {};
+
+function publishedVersions(name) {
+	const versions = JSON.parse(execFileSync('npm', ['view', name, 'versions', '--json'], { encoding: 'utf8' }));
+	return Array.isArray(versions) ? versions : [versions];
+}
 
 for (const target of readdirSync(artifactsDir)) {
 	const binding = join(artifactsDir, target, bindingFilename);
@@ -44,6 +46,11 @@ for (const dep of Object.keys(packageJson.optionalDependencies)) {
 for (const [target, binding] of Object.entries(bindings)) {
 	const [platform, arch, libc] = target.split('-');
 	const packageName = `${packageJson.name}-${target}`;
+	// re-running this workflow run's failed jobs republishes the same artifacts
+	if (publishedVersions(packageName).includes(packageJson.version)) {
+		console.log(`Skipping ${packageName}@${packageJson.version}: already published`);
+		continue;
+	}
 	const pkgInfo = {
 		name: packageName,
 		version: packageJson.version,
@@ -64,8 +71,7 @@ for (const [target, binding] of Object.entries(bindings)) {
 	copyFileSync(binding, join(tmpDir, bindingFilename));
 	writeFileSync(join(tmpDir, 'README.md'), `# ${packageName}\n\n${target} binding for [${packageJson.name}](https://npmjs.com/package/${packageJson.name}).\n`);
 	writeFileSync(join(tmpDir, 'package.json'), JSON.stringify(pkgInfo, null, 2) + '\n');
-	writeFileSync(join(tmpDir, '.npmrc'), `//registry.npmjs.org/:_authToken=${process.env.NODE_AUTH_TOKEN}\n`);
 	console.log(`Publishing ${packageName}@${packageJson.version} (${tag})`);
-	execFileSync('npm', ['publish', '--access', 'public', '--tag', tag], { cwd: tmpDir, stdio: 'inherit' });
+	execFileSync('npm', ['publish', '--provenance', '--access', 'public', '--tag', tag], { cwd: tmpDir, stdio: 'inherit' });
 }
 console.log('All bindings published');
