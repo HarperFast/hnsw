@@ -1,15 +1,87 @@
 name: Publish
 
 on:
-  release:
-    types: [created]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: release
+  cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Choose version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Choose the version
+        id: version
+        run: |
+          set -euo pipefail
+          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved past $GITHUB_SHA; the run for the newer commit releases it"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          name=$(jq -r .name package.json)
+          version=$(jq -r .version package.json)
+          # a version is taken once any of its packages is on npm, even a binding from a failed run
+          published=$(jq -r '.name, (.optionalDependencies // {} | keys[])' package.json |
+            while read -r package; do npm view "$package" versions --json; done |
+            jq -sc 'map(if type == "array" then .[] else . end) | unique')
+          while jq -e --arg v "$version" 'any(.[]; . == $v)' <<<"$published" >/dev/null; do
+            if [[ ! $version =~ ^(.*[^0-9])([0-9]+)$ ]]; then
+              echo "::error::$version is already on npm and ends without a number to increment; set an unpublished version in package.json"
+              exit 1
+            fi
+            version="${BASH_REMATCH[1]}$((10#${BASH_REMATCH[2]} + 1))"
+          done
+          if [[ $version == *-* ]]; then tag=next; else tag=latest; fi
+          latest=$(npm view "$name" dist-tags.latest)
+          if [ "$tag" = latest ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            echo "::error::$version is older than $name@$latest; set a newer version in package.json"
+            exit 1
+          fi
+          echo "Releasing $name@$version with dist-tag $tag"
+          { echo "release=true"; echo "version=$version"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+      - name: Commit the version
+        id: commit
+        if: steps.version.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          for binding in $(jq -r '.optionalDependencies | keys[]' package.json); do
+            npm pkg set "optionalDependencies.$binding=$VERSION"
+          done
+          if ! git diff --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -am "Release v$VERSION [skip ci]"
+            git push origin HEAD:refs/heads/main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: true
       matrix:
@@ -27,6 +99,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -46,34 +120,26 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: Release
+    permissions:
+      contents: write # creates the GitHub release
+      id-token: write # npm trusted publishing
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      SHA: ${{ needs.prepare.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
+          # trusted publishing needs npm 11.5.1+
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
-      - name: Verify the release tag matches package.json
-        shell: bash
-        run: |
-          set -e
-          VERSION=$(echo "${{ github.event.release.tag_name }}" | sed 's/^v//')
-          PKG_VERSION=$(node -p "require('./package.json').version")
-          if [ "$VERSION" != "$PKG_VERSION" ]; then
-            echo "Release tag $VERSION does not match package.json $PKG_VERSION"
-            exit 1
-          fi
-      - name: Determine dist-tag
-        id: dist-tag
-        shell: bash
-        run: |
-          if [ "${{ github.event.release.prerelease }}" = "true" ]; then
-            echo "tag=next" >> $GITHUB_OUTPUT
-          else
-            echo "tag=latest" >> $GITHUB_OUTPUT
-          fi
       - uses: actions/download-artifact@v4
         with:
           path: artifacts-raw
@@ -88,11 +154,13 @@ jobs:
           done
           ls -laR artifacts
       - name: Publish platform bindings
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          TAG: ${{ steps.dist-tag.outputs.tag }}
         run: node scripts/publish-bindings.mjs
       - name: Publish main package
+        run: npm publish --provenance --access public --tag "$TAG"
+      - name: Create the GitHub release
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public --tag ${{ steps.dist-tag.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [ "$TAG" = next ]; then prerelease=(--prerelease); fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$SHA" --generate-notes "${prerelease[@]}"

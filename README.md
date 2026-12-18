@@ -128,6 +128,14 @@ change with a version bump + reindex (an older format version fails to open; reb
 (~4× smaller traversal plane), Matryoshka dimension truncation, mremap growth, index
 slicing with native top-k merge.
 
+## Releasing
+
+Every merge to `main` publishes to npm through the [publish workflow](.github/workflows/publish.yml),
+using npm trusted publishing. If the `package.json` version is already on npm, the workflow bumps
+the patch number (and the platform bindings in `optionalDependencies`) and commits that to `main`.
+Otherwise it publishes the version as-is, so a PR chooses a minor, major or `-next.N` prerelease
+by setting `version` itself. Prereleases go to the `next` dist-tag.
+
 ## License
 
 Apache-2.0
