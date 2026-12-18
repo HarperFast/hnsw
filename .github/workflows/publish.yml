@@ -34,7 +34,12 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]; then
+          git fetch --quiet --depth=2 origin main
+          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
+            if [ "$(git log -1 --format=%P FETCH_HEAD)" = "$GITHUB_SHA" ] && [[ $(git log -1 --format=%s FETCH_HEAD) == 'Release v'*' [skip ci]' ]]; then
+              echo "::error::This run already pushed its version commit $(git rev-parse --short FETCH_HEAD), so re-running it cannot release; run this workflow on main from the Actions tab instead"
+              exit 1
+            fi
             echo "::notice::main has moved past $GITHUB_SHA; the run for the newer commit releases it"
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -53,9 +58,9 @@ jobs:
             version="${BASH_REMATCH[1]}$((10#${BASH_REMATCH[2]} + 1))"
           done
           if [[ $version == *-* ]]; then tag=next; else tag=latest; fi
-          latest=$(npm view "$name" dist-tags.latest)
-          if [ "$tag" = latest ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
-            echo "::error::$version is older than $name@$latest; set a newer version in package.json"
+          npm_latest=$(npm view "$name" dist-tags.latest)
+          if [ "$tag" = latest ] && [ "$(printf '%s\n%s\n' "$npm_latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            echo "::error::$version is older than $name@$npm_latest; set a newer version in package.json"
             exit 1
           fi
           echo "Releasing $name@$version with dist-tag $tag"
@@ -121,6 +126,7 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: Release
@@ -156,11 +162,20 @@ jobs:
       - name: Publish platform bindings
         run: node scripts/publish-bindings.mjs
       - name: Publish main package
-        run: npm publish --provenance --access public --tag "$TAG"
+        run: |
+          if [ "$(npm view "$(jq -r .name package.json)@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
+            echo "$VERSION is already on npm"
+          else
+            npm publish --provenance --access public --tag "$TAG"
+          fi
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease=()
           if [ "$TAG" = next ]; then prerelease=(--prerelease); fi
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$SHA" --generate-notes "${prerelease[@]}"
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v$VERSION already has a GitHub release"
+          else
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$SHA" --generate-notes "${prerelease[@]}"
+          fi
