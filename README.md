@@ -134,7 +134,8 @@ Every merge to `main` publishes to npm through the [publish workflow](.github/wo
 using npm trusted publishing. If the `package.json` version is already on npm, the workflow bumps
 the patch number (and the platform bindings in `optionalDependencies`) and commits that to `main`.
 Otherwise it publishes the version as-is, so a PR chooses a minor, major or `-next.N` prerelease
-by setting `version` itself. Prereleases go to the `next` dist-tag.
+by setting `version` itself. Prereleases go to the `next` dist-tag. If a release run
+fails, use "Re-run failed jobs" on that run, which resumes the same version.
 
 ## License
 
