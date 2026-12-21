@@ -125,7 +125,7 @@ jobs:
             target: linux-x64-glibc
           - os: ubuntu-22.04-arm
             target: linux-arm64-glibc
-          - os: macos-14
+          - os: macos-15
             target: darwin-arm64
           - os: windows-latest
             target: win32-x64

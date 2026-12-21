@@ -17,7 +17,7 @@ jobs:
             target: linux-arm64-glibc
           # no darwin-x64 prebuild: GitHub is sunsetting free Intel macOS runners; Intel
           # Macs build from source via the install fallback
-          - os: macos-14
+          - os: macos-15
             target: darwin-arm64
           - os: windows-latest
             target: win32-x64
